@@ -25,6 +25,12 @@ def sha(p):
         for b in iter(lambda: f.read(1 << 20), b''): h.update(b)
     return h.hexdigest()
 
+def empty(p):
+    """A row file with no rows: kept as a meta file, so sync gives it back."""
+    if not p.endswith('.ndjson.gz'): return False
+    with gzip.open(p, 'rt') as f:
+        return not any(l.strip() for l in f)
+
 def write_canon(files, dataset, market, seen, dst, backfill, store_dir):
     n = bad = 0
     nogroup = {}  # rows with no source id, by date+address+type group
@@ -72,6 +78,17 @@ def build_one(con, dataset, market, files, cache, out, seen, tmp, backfill=False
     else:
         con.execute(f"""CREATE OR REPLACE TABLE new AS SELECT * REPLACE (CAST(seen AS DATE) AS seen, CAST("asof" AS DATE) AS "asof")
                         FROM read_json('{src}', format='newline_delimited', sample_size=-1, union_by_name=true)""")
+    # one source pull can hold separate records under one id (renewals, two tables): those rows get id@date
+    # (events, when their dates differ) or id~<hash12>, so none is lost as an older 'version'
+    split = con.execute("SELECT coalesce(sum(c), 0) FROM (SELECT count(*) AS c FROM new GROUP BY rid HAVING count(DISTINCT row_hash) > 1)").fetchone()[0]
+    if event:
+        con.execute("""UPDATE new SET rid = CASE WHEN c.nd = c.n THEN new.rid || '@' || CAST(new.date AS VARCHAR)
+                                                ELSE new.rid || '~' || left(new.row_hash, 12) END
+                       FROM (SELECT rid AS crid, count(DISTINCT row_hash) AS n, count(DISTINCT date) AS nd FROM new
+                             GROUP BY rid HAVING count(DISTINCT row_hash) > 1) c WHERE new.rid = c.crid""")
+    else:
+        con.execute("""UPDATE new SET rid = new.rid || '~' || left(new.row_hash, 12)
+                       FROM (SELECT rid AS crid FROM new GROUP BY rid HAVING count(DISTINCT row_hash) > 1) c WHERE new.rid = c.crid""")
     old = sorted(glob.glob(os.path.join(cache, dataset, market, '*.parquet')))
     if old:
         con.execute(f"CREATE OR REPLACE TABLE old AS SELECT * FROM read_parquet({old!r}, union_by_name=true)")
@@ -134,7 +151,7 @@ def build_one(con, dataset, market, files, cache, out, seen, tmp, backfill=False
                      bytes=os.path.getsize(os.path.join(od, final)), sha256=h)
             if e['bytes'] > MAX_FILE: print('[pd] WARN file over 64 MB', dataset, market)
             written.append(e)
-    return written, {'rows_in': n, 'skipped': bad, 'new_versions': added, 'deleted': removed, 'files': len(written)}
+    return written, {'rows_in': n, 'skipped': bad, 'new_versions': added, 'deleted': removed, 'split_ids': split, 'files': len(written)}
 
 def main():
     ap = argparse.ArgumentParser()
@@ -151,8 +168,7 @@ def main():
     if not only or '_root' in only:
         for g in sorted(glob.glob(os.path.join(a.inp, '*')) + glob.glob(os.path.join(a.inp, '_*', '**', '*'), recursive=True)):
             if not os.path.isfile(g): continue
-            rel = os.path.relpath(g, a.inp); h = sha(g); stem, ext = (rel.replace(os.sep, '__').split('.', 1) + [''])[:2]
-            name = f'{stem}.{h[:12]}.{ext}' if ext else f'{stem}.{h[:12]}'
+            rel = os.path.relpath(g, a.inp); h = sha(g); name = canon.meta_name(rel, h)
             dst = os.path.join(a.out, '_root', 'all', name); os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copyfile(g, dst)
             manifest['files'].append({'path': f'_root/all/{name}', 'dataset': '_root', 'market': 'all', 'partition': 'meta:' + rel,
                                       'bytes': os.path.getsize(dst), 'sha256': h})
@@ -162,15 +178,21 @@ def main():
         for mkd in sorted(glob.glob(os.path.join(dsd, '*'))):
             market = os.path.basename(mkd)
             if only and f'{dataset}/{market}' not in only and dataset not in only: continue
-            files = sorted(glob.glob(os.path.join(mkd, '*.ndjson.gz')))
+            if os.path.isfile(mkd):  # a file directly in a dataset dir (e.g. inputs/metro-state.json): store-level meta
+                if not only or dataset in only:
+                    rel = os.path.relpath(mkd, a.inp); h = sha(mkd); name = canon.meta_name(rel, h)
+                    dst = os.path.join(a.out, '_root', 'all', name); os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copyfile(mkd, dst)
+                    manifest['files'].append({'path': f'_root/all/{name}', 'dataset': '_root', 'market': 'all', 'partition': 'meta:' + rel,
+                                              'bytes': os.path.getsize(dst), 'sha256': h})
+                continue
+            files = sorted(f for f in glob.glob(os.path.join(mkd, '*.ndjson.gz')) if not empty(f))
             # everything that isn't row data (state.json, GeoJSON areas, source PDFs) is stored as is, content-named
             for root, _, fs in os.walk(mkd):
                 for fn in sorted(fs):
                     g = os.path.join(root, fn); rel = os.path.relpath(g, mkd)
-                    if rel.endswith('.ndjson.gz') and os.sep not in rel: continue
+                    if rel.endswith('.ndjson.gz') and os.sep not in rel and not empty(g): continue
                     if only and f'{dataset}/{market}' not in only and dataset not in only: continue
-                    h = sha(g); stem, ext = (rel.replace(os.sep, '__').split('.', 1) + [''])[:2]
-                    name = f'{stem}.{h[:12]}.{ext}' if ext else f'{stem}.{h[:12]}'
+                    h = sha(g); name = canon.meta_name(rel, h)
                     dst = os.path.join(a.out, dataset, market, name); os.makedirs(os.path.dirname(dst), exist_ok=True)
                     shutil.copyfile(g, dst)
                     manifest['files'].append({'path': f'{dataset}/{market}/{name}', 'dataset': dataset, 'market': market,

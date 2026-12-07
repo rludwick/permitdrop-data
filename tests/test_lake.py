@@ -37,6 +37,14 @@ class Canon(unittest.TestCase):
         for k in ('buyer_type', 'investor_buyer', 'buyer_repeat_12m'): self.assertIn(k, raw)
         for k in ('buyer_name', 'entity_or_person_s_'): self.assertNotIn(k, raw)
 
+class MetaNames(unittest.TestCase):
+    def test_roundtrip(self):
+        for rel in ['norman-pdf/May_2024_Report__0.pdf', 'state.json', 'a.b/c_d.geojson.gz', 'noext', '_manifests/x_y.json']:
+            self.assertEqual(canon.meta_rel(canon.meta_name(rel, 'ab' * 32)), rel)
+    def test_dated_ids(self):
+        self.assertEqual(canon.canon('permits', 'new-york-ny', {'id': 'B1', 'date': '2024-01-02'}, 'x')['rid'], 'permits:new-york-ny:B1@2024-01-02')
+        self.assertEqual(canon.canon('permits', 'other', {'id': 'B1', 'date': '2024-01-02'}, 'x')['rid'], 'permits:other:B1')
+
 class NoIdRows(unittest.TestCase):
     def test_stable_ordinal_whatever_the_order(self):
         rows = [{'date': '2026-05-01', 'type': 'hail', 'value': 1.5}, {'date': '2026-05-01', 'type': 'hail', 'value': 1.75}]

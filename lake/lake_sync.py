@@ -7,6 +7,8 @@ backfill version (imported history). Rows are written back exactly as pulled (th
 (state.json, GeoJSON, PDFs) are copied back under their original names. Needs duckdb. Prints counts only."""
 import argparse, glob, gzip, json, os, re, shutil, sys
 import duckdb
+sys.path.insert(0, os.path.dirname(__file__))
+import canon
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--cache', required=True); ap.add_argument('--out', required=True)
@@ -24,9 +26,8 @@ def main():
         # meta files: original relative name is the part before the content hash
         for m in sorted(glob.glob(os.path.join(mk_dir, '*'))):
             if m.endswith('.parquet'): continue
-            base = os.path.basename(m); mm = re.match(r'^(.*)\.([0-9a-f]{12})(\.(.*))?$', base)
-            if not mm or (keep is not None and os.path.normpath(m) not in keep): continue
-            rel = mm.group(1).replace('__', os.sep) + ('.' + mm.group(4) if mm.group(4) else '')
+            base = os.path.basename(m); rel = canon.meta_rel(base)
+            if not rel or (keep is not None and os.path.normpath(m) not in keep): continue
             dst = os.path.join(a.out, rel) if ds == '_root' else os.path.join(a.out, ds, mk, rel)
             os.makedirs(os.path.dirname(dst) or '.', exist_ok=True); shutil.copyfile(m, dst)
         if not files: continue

@@ -3,7 +3,7 @@
 Event datasets (permits, 311, code cases, ...) get typed query columns; reference tables (parcels, ACS, weather, ...)
 keep their own columns. Every row also keeps `raw`, the original row exactly as pulled, so the private repo can rebuild
 today's feed files byte for byte. All output goes to private storage only. Person-name columns are refused."""
-import hashlib, json, re
+import os, hashlib, json, re
 
 EVENT = {'permits', '311', 'codecases', 'rodent', 'tradepermits', 'streetuse', 'garagesales', 'sales', 'okcsales',
          'storm', 'fema', 'fema-owners', 'violations', 'finals-events'}
@@ -57,6 +57,19 @@ def zip5(v):
 
 LAKE_COLS = {'asof', 'rid', 'dataset', 'market', 'seen', 'first_seen', 'deleted', 'row_hash', 'raw', 'backfill', 'asof_pull', 'addr_key', 'prop_key'}
 VOLATILE = {'seen', 'first_seen', 'row_hash', 'pulled_at', 'backfill', 'raw_seen'}
+# sources whose id is reused for separate events (NYC DOB: each renewal/issuance keeps the job-permit id): rid = id@date
+DATED_IDS = {('permits', 'new-york-ny')}
+
+# meta files (state.json, GeoJSON, PDFs) are stored content-named: <escaped path>.<sha12>[.<ext>]
+def _enc(rel): return re.sub(r'[_/]', lambda m: '_u' if m.group() == '_' else '_s', rel)
+def _dec(s): return re.sub(r'_([us])', lambda m: '_' if m.group(1) == 'u' else '/', s)
+def meta_name(rel, h):
+    stem, ext = (_enc(rel.replace(os.sep, '/')).split('.', 1) + [''])[:2]
+    return f'{stem}.{h[:12]}.{ext}' if ext else f'{stem}.{h[:12]}'
+def meta_rel(name):
+    m = re.match(r'^(.*)\.([0-9a-f]{12})(\.(.*))?$', name)
+    return _dec(m.group(1) + ('.' + m.group(4) if m.group(4) else '')) if m else None
+
 def row_hash(d):
     # our own pull stamps and the source's system fields (Socrata :id/:updated_at, @ fields) never make a new version
     body = {k: v for k, v in d.items() if k not in VOLATILE and not str(k).startswith((':', '@'))}
@@ -92,7 +105,8 @@ def canon(dataset, market, r, seen_default, backfill=False):
                 'naddr', 'zip', 'latitude', 'lat', 'longitude', 'lon', 'parcelId', 'parcel', 'parcel_num', 'recordUrl',
                 'link', 'ckey', 'cnamed', 'closed', 'closed_seen', 'seen', 'city', '_pt'}
         out = {
-            'rid': f'{dataset}:{market}:{native}', 'dataset': dataset, 'market': market,
+            'rid': f'{dataset}:{market}:{native}' + (f"@{day(first(r, 'date', 'issueDate')) or 'nodate'}" if (dataset, market) in DATED_IDS else ''),
+            'dataset': dataset, 'market': market,
             'date': day(first(r, 'date', 'issueDate')), 'applied': day(r.get('applicationDate')),
             'avail': day(r.get('avail')), 'avail_est': day(r.get('avail_est')) if day(r.get('avail_est')) else None,
             'closed': day(r.get('closed')), 'closed_seen': day(r.get('closed_seen')),
