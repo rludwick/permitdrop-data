@@ -50,7 +50,7 @@ jobs:
         id: parity
         run: |
           P=.venv/bin/python
-          $P code/lake/safe_run.py $P code/lake/lake_sync.py --cache out --out synced --only "$ONLY"
+          $P code/lake/safe_run.py $P code/lake/lake_sync.py --cache out --out synced --only "$ONLY" --manifest out/manifest.json
           if [ -z "$ONLY" ]; then $P code/lake/safe_run.py $P code/lake/parity.py seed/feeds synced; else echo "[pd] parity skipped for a partial run"; fi
       - name: Publish to the private lake
         id: publish

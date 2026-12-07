@@ -40,10 +40,13 @@ def write_canon(files, dataset, market, seen, dst, backfill, store_dir):
                     c['src_file'] = os.path.basename(f).split('.')[0]; c['src_dir'] = store_dir  # feed-store file it came from (lake_sync rebuilds it)
                     if c.get('rid') is None: nogroup.setdefault(c.pop('_group'), []).append(c); continue
                     fo.write(json.dumps(c, default=str) + '\n'); n += 1
-        # stable tie-break inside a group: order by content hash, so a portal reordering rows changes nothing
+        # rid = group + content hash, so a row joining the group later changes no existing rid (audit D);
+        # a counter only for exact duplicates
         for g, rows in nogroup.items():
-            for i, c in enumerate(sorted(rows, key=lambda x: x['row_hash'])):
-                c['rid'] = f'{dataset}:{market}:h{g}-{i}'; fo.write(json.dumps(c, default=str) + '\n'); n += 1
+            dup = {}
+            for c in sorted(rows, key=lambda x: x['row_hash']):
+                h = c['row_hash'][:16]; k = dup[h] = dup.get(h, -1) + 1
+                c['rid'] = f'{dataset}:{market}:h{g}-{h}' + (f'-{k}' if k else ''); fo.write(json.dumps(c, default=str) + '\n'); n += 1
     return n, bad
 
 def stats(con, path, event):

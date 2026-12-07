@@ -29,6 +29,13 @@ class Canon(unittest.TestCase):
         p = canon.canon('parcels', 'm', {'id': '1'}, 'x', True); self.assertIsNone(p['asof']); self.assertTrue(p['asof_pull'])
         self.assertEqual(canon.canon('311', 'm', {'id': '1', 'date': '2024-01-01', 'avail': '2024-01-02', 'avail_est': '2024-01-03'}, 'x')['asof'], '2024-01-02')
         self.assertIsNone(canon.canon('permits', 'm', {'id': '1', 'date': '2024-01-01', 'avail_est': 'issue day'}, 'x')['avail_est'])
+        n = canon.canon('nfip-claims', 'm', {'id': '1', 'dateOfLoss': '2019-05-20'}, 'x'); self.assertIsNone(n['asof']); self.assertTrue(n['asof_pull'])
+    def test_derived_flags_kept(self):
+        r = canon.canon('sales', 'm', {'id': '1', 'date': '2024-01-01', 'buyer_type': 'llc', 'investor_buyer': 1, 'buyer_repeat_12m': 0,
+                                       'buyer_name': 'X', 'entity_or_person_s_': 'Y'}, 'x')
+        raw = json.loads(r['raw'])
+        for k in ('buyer_type', 'investor_buyer', 'buyer_repeat_12m'): self.assertIn(k, raw)
+        for k in ('buyer_name', 'entity_or_person_s_'): self.assertNotIn(k, raw)
 
 class NoIdRows(unittest.TestCase):
     def test_stable_ordinal_whatever_the_order(self):
@@ -41,6 +48,22 @@ class NoIdRows(unittest.TestCase):
             dst = os.path.join(d, 'out.ndjson.gz'); build.write_canon([f], 'storm', 'm', '2026-12-06', dst, True, 'storm')
             out.append(sorted((json.loads(l)['rid'], json.loads(l)['raw']) for l in gzip.open(dst, 'rt')))
         self.assertEqual(out[0], out[1]); self.assertEqual(len({r for r, _ in out[0]}), 2)
+    def _rids(self, rows):
+        d = tempfile.mkdtemp(); f = os.path.join(d, 'in.ndjson.gz')
+        with gzip.open(f, 'wt') as fo:
+            for r in rows: fo.write(json.dumps(r) + '\n')
+        dst = os.path.join(d, 'out.ndjson.gz'); build.write_canon([f], 'storm', 'm', '2026-12-06', dst, True, 'storm')
+        return {json.loads(l)['raw']: json.loads(l)['rid'] for l in gzip.open(dst, 'rt')}
+    def test_rid_survives_a_new_row_in_the_group(self):
+        a = {'date': '2026-05-01', 'type': 'hail', 'value': 1.5}; b = {'date': '2026-05-01', 'type': 'hail', 'value': 1.0}
+        before = self._rids([a]); after = self._rids([a, b])
+        k = json.dumps(a, separators=(',', ':')); self.assertEqual(before[k], after[k])
+    def test_exact_duplicates_get_distinct_rids(self):
+        a = {'date': '2026-05-01', 'type': 'hail', 'value': 1.5}
+        d = tempfile.mkdtemp(); f = os.path.join(d, 'in.ndjson.gz')
+        with gzip.open(f, 'wt') as fo: fo.write((json.dumps(a) + '\n') * 2)
+        dst = os.path.join(d, 'out.ndjson.gz'); build.write_canon([f], 'storm', 'm', '2026-12-06', dst, True, 'storm')
+        self.assertEqual(len({json.loads(l)['rid'] for l in gzip.open(dst, 'rt')}), 2)
 
 class Workflows(unittest.TestCase):
     def setUp(self):

@@ -10,6 +10,9 @@ EVENT = {'permits', '311', 'codecases', 'rodent', 'tradepermits', 'streetuse', '
 # columns whose name says they hold a person: refused outright (QA also checks)
 PERSON_COL = re.compile(r'(^|_)(owner|applicant|tenant|landlord|respondent|grantor|grantee|buyer|seller|contact|'
                         r'first_?name|last_?name|phone|email|mailing|entity_or_person)', re.I)
+# derived 0/1 or category flags computed at pull time (no names in them): kept
+PERSON_OK = {'owner_occupied', 'owner_rate', 'buyer_type', 'investor_buyer', 'buyer_repeat_12m'}
+def person_cols(r): return [k for k in r if PERSON_COL.search(k) and k not in PERSON_OK]
 EMAIL = re.compile(r'[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}', re.I)
 PHONE = re.compile(r'\(?\b\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b')
 
@@ -69,12 +72,12 @@ TABLE_ID = {'acs': ('geoid', 'vintage'), 'blockgroups': ('geoid',), 'weather': (
 # None = a static snapshot (asof_pull), usable for any week and flagged as a known look-ahead, as today.
 def _hmda(r):
     y = r.get('year'); return f'{int(y) + 1}-03-31' if str(y).isdigit() else None  # HMDA data come out about March of the next year
-ASOF = {'weather': lambda r: day(r.get('date')), 'nfip': lambda r: day(r.get('dateOfLoss')),
-        'nfip-claims': lambda r: day(r.get('dateOfLoss')), 'hmda': _hmda}
+# NFIP claims are published long after the date of loss, so they get no event as-of (asof_pull, audit F)
+ASOF = {'weather': lambda r: day(r.get('date')), 'hmda': _hmda}
 
 def canon(dataset, market, r, seen_default, backfill=False):
     if not isinstance(r, dict): return None
-    bad = [k for k in r if PERSON_COL.search(k) and k not in ('owner_occupied', 'owner_rate')]
+    bad = person_cols(r)
     for k in bad: r.pop(k)
     original = dict(r)
     seen = day(r.get('seen')) or seen_default

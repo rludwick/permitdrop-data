@@ -11,17 +11,21 @@ import duckdb
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--cache', required=True); ap.add_argument('--out', required=True)
     ap.add_argument('--asof', default=None); ap.add_argument('--only', default=''); ap.add_argument('--catalog', default=None)
+    ap.add_argument('--manifest', default=None, help='sync only the files this manifest lists (post-QA)')
     a = ap.parse_args(); only = set(x for x in a.only.split(',') if x)
     con = duckdb.connect(); total = 0
+    keep = None
+    if a.manifest:
+        keep = {os.path.normpath(os.path.join(a.cache, f['path'])) for f in json.load(open(a.manifest))['files']}
     for mk_dir in sorted(glob.glob(os.path.join(a.cache, '*', '*'))):
         ds, mk = mk_dir.split(os.sep)[-2:]
         if only and f'{ds}/{mk}' not in only and ds not in only: continue
-        files = sorted(glob.glob(os.path.join(mk_dir, '*.parquet')))
+        files = sorted(p for p in glob.glob(os.path.join(mk_dir, '*.parquet')) if keep is None or os.path.normpath(p) in keep)
         # meta files: original relative name is the part before the content hash
         for m in sorted(glob.glob(os.path.join(mk_dir, '*'))):
             if m.endswith('.parquet'): continue
             base = os.path.basename(m); mm = re.match(r'^(.*)\.([0-9a-f]{12})(\.(.*))?$', base)
-            if not mm: continue
+            if not mm or (keep is not None and os.path.normpath(m) not in keep): continue
             rel = mm.group(1).replace('__', os.sep) + ('.' + mm.group(4) if mm.group(4) else '')
             dst = os.path.join(a.out, rel) if ds == '_root' else os.path.join(a.out, ds, mk, rel)
             os.makedirs(os.path.dirname(dst) or '.', exist_ok=True); shutil.copyfile(m, dst)

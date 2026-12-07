@@ -21,7 +21,7 @@ def main():
         p = os.path.join(a.out, e['path']); q = f"read_parquet('{p}')"
         cols = e.get('columns', []); event = 'date' in cols and 'type_raw' in cols
         r = {'path': e['path'], 'rows': e['rows'], 'problems': []}
-        bad_cols = [c for c in cols if canon.PERSON_COL.search(c) and c not in ('owner_occupied', 'owner_rate')]
+        bad_cols = canon.person_cols(cols)
         if bad_cols: r['problems'].append(f'person columns {bad_cols}'); report['fatal'].append(e['path'])
         if con.execute(f"SELECT count(*) FROM {q} WHERE regexp_matches(raw, '{SECRET}')").fetchone()[0]:
             r['problems'].append('secret pattern in raw'); report['fatal'].append(e['path'])
