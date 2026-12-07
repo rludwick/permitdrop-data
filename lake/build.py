@@ -70,7 +70,7 @@ def build_one(con, dataset, market, files, cache, out, seen, tmp, backfill=False
         cols = '{' + ', '.join(f"'{k}': '{v}'" for k, v in EVENT_COLS.items()) + '}'
         con.execute(f"CREATE OR REPLACE TABLE new AS SELECT * FROM read_json('{src}', format='newline_delimited', columns={cols})")
     else:
-        con.execute(f"""CREATE OR REPLACE TABLE new AS SELECT * REPLACE (CAST(seen AS DATE) AS seen, CAST(asof AS DATE) AS asof)
+        con.execute(f"""CREATE OR REPLACE TABLE new AS SELECT * REPLACE (CAST(seen AS DATE) AS seen, CAST("asof" AS DATE) AS "asof")
                         FROM read_json('{src}', format='newline_delimited', sample_size=-1, union_by_name=true)""")
     old = sorted(glob.glob(os.path.join(cache, dataset, market, '*.parquet')))
     if old:
