@@ -61,7 +61,7 @@ def stats(con, path, event):
         e['zips'] = [r[0] for r in con.execute(f"SELECT DISTINCT zip FROM {q} WHERE zip IS NOT NULL ORDER BY 1 LIMIT 400").fetchall()]
     return e
 
-def build_one(con, dataset, market, files, cache, out, seen, tmp, backfill=False, store_dir=None):
+def build_one(con, dataset, market, files, cache, out, seen, tmp, backfill=False, store_dir=None, snapshot=False):
     event = dataset in canon.EVENT
     src = os.path.join(tmp, f'{dataset}--{market}.ndjson.gz')
     n, bad = write_canon(files, dataset, market, seen, src, backfill, store_dir or dataset)
@@ -83,6 +83,22 @@ def build_one(con, dataset, market, files, cache, out, seen, tmp, backfill=False
     con.execute("""CREATE OR REPLACE TABLE addv AS SELECT n.* EXCLUDE (k) FROM (
                      SELECT *, row_number() OVER (PARTITION BY rid, row_hash ORDER BY seen) AS k FROM new) n
                    LEFT JOIN latest l ON l.rid = n.rid WHERE n.k = 1 AND (l.rid IS NULL OR l.row_hash <> n.row_hash)""")
+    removed = 0
+    if snapshot and old:
+        # full re-pull (audit E): a record live in the lake but absent from this pull gets a `deleted` version.
+        # Guard: a pull holding under 90% of the live records is treated as incomplete and deletes nothing.
+        live = con.execute("""SELECT count(*) FROM (SELECT * FROM old
+                     QUALIFY row_number() OVER (PARTITION BY rid ORDER BY seen DESC, row_hash) = 1) WHERE NOT deleted""").fetchone()[0]
+        have = con.execute("SELECT count(DISTINCT rid) FROM new").fetchone()[0]
+        if live and have < 0.9 * live:
+            print(f'[pd] WARN {dataset} {market}: snapshot holds {have} of {live} live records, no deletes', flush=True)
+        else:
+            con.execute(f"""CREATE OR REPLACE TABLE gone AS SELECT * REPLACE (true AS deleted, DATE '{seen}' AS seen,
+                               'deleted:' || row_hash AS row_hash) FROM (SELECT * FROM old
+                             QUALIFY row_number() OVER (PARTITION BY rid ORDER BY seen DESC, row_hash) = 1)
+                           WHERE NOT deleted AND rid NOT IN (SELECT rid FROM new)""")
+            removed = con.execute("SELECT count(*) FROM gone").fetchone()[0]
+            if removed: con.execute("CREATE OR REPLACE TABLE addv AS SELECT * FROM addv UNION ALL BY NAME SELECT * FROM gone")
     added = con.execute("SELECT count(*) FROM addv").fetchone()[0]
     if added == 0: return [], {'rows_in': n, 'skipped': bad, 'new_versions': 0}
     con.execute("CREATE OR REPLACE TABLE allv AS SELECT * FROM old UNION ALL BY NAME SELECT * FROM addv")
@@ -116,13 +132,14 @@ def build_one(con, dataset, market, files, cache, out, seen, tmp, backfill=False
                      bytes=os.path.getsize(os.path.join(od, final)), sha256=h)
             if e['bytes'] > MAX_FILE: print('[pd] WARN file over 64 MB', dataset, market)
             written.append(e)
-    return written, {'rows_in': n, 'skipped': bad, 'new_versions': added, 'files': len(written)}
+    return written, {'rows_in': n, 'skipped': bad, 'new_versions': added, 'deleted': removed, 'files': len(written)}
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--in', dest='inp', required=True); ap.add_argument('--cache', default='cache'); ap.add_argument('--out', required=True)
     ap.add_argument('--seen', default=datetime.date.today().isoformat()); ap.add_argument('--only', default='')
     ap.add_argument('--backfill', action='store_true', help='rows are history imported now, not live pulls')
+    ap.add_argument('--snapshot', default='', help='datasets pulled in full this run: records missing from the pull are marked deleted')
     a = ap.parse_args()
     import duckdb
     con = duckdb.connect(); con.execute("SET preserve_insertion_order = true; SET memory_limit = '5GB'")
@@ -164,7 +181,8 @@ def main():
                 groups[dataset] = files
             for ds, fs in groups.items():
                 if not fs: continue
-                w, run = build_one(con, ds, market, fs, a.cache, a.out, a.seen, tmp, a.backfill, dataset)
+                snap = ds in set(x for x in a.snapshot.split(',') if x) and ds not in canon.EVENT
+                w, run = build_one(con, ds, market, fs, a.cache, a.out, a.seen, tmp, a.backfill, dataset, snap)
                 manifest['files'] += w; manifest['runs'][f'{ds}/{market}'] = run
                 print('[pd]', ds, market, json.dumps(run), flush=True)
     json.dump(manifest, open(os.path.join(a.out, 'manifest.json'), 'w'), indent=1, default=str)

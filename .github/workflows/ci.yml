@@ -28,3 +28,10 @@ jobs:
           $P code/lake/safe_run.py $P code/lake/parity.py code/tests/fixtures/feeds synced
           $P code/lake/safe_run.py $P code/lake/lake_sync.py --cache out --out synced-asof --asof 2026-11-01 --manifest out/manifest.json
           $P code/lake/safe_run.py $P code/lake/parity.py code/tests/fixtures/feeds synced-asof
+      - name: Snapshot re-pull marks missing records deleted
+        run: |
+          P=.venv/bin/python; F=code/tests/fixtures/snapshot
+          $P code/lake/safe_run.py $P code/lake/build.py --in $F/a --cache none --out snapA --seen 2026-12-01
+          $P code/lake/safe_run.py $P code/lake/build.py --in $F/b --cache snapA --out snapB --seen 2026-12-06 --snapshot tricounty-parcels-2021
+          $P code/lake/safe_run.py $P code/lake/lake_sync.py --cache snapB --out snapS
+          $P code/lake/safe_run.py $P code/tests/check_snapshot.py snapS/inputs/test-city/tricounty-parcels-2021.ndjson.gz
