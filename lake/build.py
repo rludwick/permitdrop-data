@@ -80,9 +80,11 @@ def build_one(con, dataset, market, files, cache, out, seen, tmp, backfill=False
     # one version per (rid, row_hash) in this batch; keep only versions that differ from the latest one we hold
     con.execute("""CREATE OR REPLACE TABLE latest AS SELECT rid, row_hash FROM old
                    QUALIFY row_number() OVER (PARTITION BY rid ORDER BY seen DESC, row_hash) = 1""")
-    con.execute("""CREATE OR REPLACE TABLE addv AS SELECT n.* EXCLUDE (k) FROM (
-                     SELECT *, row_number() OVER (PARTITION BY rid, row_hash ORDER BY seen) AS k FROM new) n
-                   LEFT JOIN latest l ON l.rid = n.rid WHERE n.k = 1 AND (l.rid IS NULL OR l.row_hash <> n.row_hash)""")
+    con.execute("""CREATE OR REPLACE TABLE addv AS SELECT * EXCLUDE (k, l_rid, l_hash) FROM (
+                     SELECT n.*, l.rid AS l_rid, l.row_hash AS l_hash FROM (
+                       SELECT *, row_number() OVER (PARTITION BY rid, row_hash ORDER BY seen) AS k FROM new) n
+                     LEFT JOIN latest l ON l.rid = n.rid)
+                   WHERE k = 1 AND (l_rid IS NULL OR l_hash <> row_hash)""")
     removed = 0
     if snapshot and old:
         # full re-pull (audit E): a record live in the lake but absent from this pull gets a `deleted` version.
