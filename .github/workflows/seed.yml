@@ -1,0 +1,60 @@
+# One-time import of the existing feed store (branch seed-import of the private lake repo) into the private lake.
+# Logs show counts only (lake/safe_run.py). Manual runs only.
+name: seed-import
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'dataset or dataset/market list (empty = all)'
+        required: false
+        default: ''
+      publish:
+        description: 'upload to the private lake (no = build, QA and parity only)'
+        required: false
+        default: 'yes'
+permissions:
+  contents: read
+concurrency:
+  group: lake-writer
+jobs:
+  seed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      PRIVATE_STORE_TOKEN: ${{ secrets.PRIVATE_STORE_TOKEN }}
+      ONLY: ${{ inputs.only }}
+      PUBLISH: ${{ inputs.publish }}
+    steps:
+      - name: Get code
+        run: |
+          git init -q code && cd code
+          git fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}" "${GITHUB_SHA}" && git checkout -q FETCH_HEAD
+      - name: Python packages (hash-pinned)
+        run: python3 -m venv .venv && .venv/bin/pip install -q --require-hashes -r code/requirements-lock.txt
+      - name: Check the store token is set
+        run: test -n "$PRIVATE_STORE_TOKEN" || { echo "[pd] PRIVATE_STORE_TOKEN missing"; exit 1; }
+      - name: Get the seed (private)
+        run: |
+          git clone -q --depth 1 -b seed-import "https://x-access-token:${PRIVATE_STORE_TOKEN}@github.com/rludwick/permitdrop-lake.git" seed > /dev/null 2>&1 \
+            || { echo "[pd] could not read the seed branch"; exit 1; }
+          echo "[pd] seed files: $(find seed/feeds -type f | wc -l)"
+      - name: Build lake files
+        run: |
+          P=.venv/bin/python
+          $P code/lake/safe_run.py $P code/lake/build.py --in seed/feeds --cache none --out out --backfill --seen 2026-12-06 --only "$ONLY"
+      - name: Quality checks
+        run: .venv/bin/python code/lake/safe_run.py .venv/bin/python code/lake/qa.py out
+      - name: Parity (lake back to feed files, compared with the seed)
+        run: |
+          P=.venv/bin/python
+          $P code/lake/safe_run.py $P code/lake/lake_sync.py --cache out --out synced --only "$ONLY"
+          if [ -z "$ONLY" ]; then $P code/lake/safe_run.py $P code/lake/parity.py seed/feeds synced; else echo "[pd] parity skipped for a partial run"; fi
+      - name: Publish to the private lake
+        if: ${{ inputs.publish == 'yes' }}
+        run: |
+          P=.venv/bin/python
+          $P code/lake/safe_run.py $P -c "import sys; sys.path.insert(0,'code/lake'); import store; store.checkout_catalog('catalog')"
+          $P code/lake/safe_run.py $P code/lake/publish.py out --catalog catalog --run "seed-${GITHUB_RUN_ID}"
+      - name: Sizes
+        if: always()
+        run: echo "[pd] out $(du -sh out 2>/dev/null | cut -f1), seed $(du -sh seed/feeds 2>/dev/null | cut -f1)"

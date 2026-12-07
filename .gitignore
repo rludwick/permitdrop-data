@@ -1,0 +1,7 @@
+__pycache__/
+.venv/
+out/
+synced*/
+seed/
+catalog/
+*.parquet

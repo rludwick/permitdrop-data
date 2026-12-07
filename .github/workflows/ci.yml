@@ -1,0 +1,30 @@
+# Tests on made-up fixture rows only. No secrets, no data. Manual runs only.
+name: ci
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Get code
+        run: |
+          git init -q code && cd code
+          git fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}" "${GITHUB_SHA}" && git checkout -q FETCH_HEAD
+      - name: Python packages (hash-pinned)
+        run: python3 -m venv .venv && .venv/bin/pip install -q --require-hashes -r code/requirements-lock.txt
+      - name: Unit tests
+        run: cd code && ../.venv/bin/python -m unittest discover -s tests -q 2>&1 | tail -3
+      - name: Fixture round trip (build, QA, sync, parity)
+        run: |
+          P=.venv/bin/python
+          $P code/lake/safe_run.py $P code/lake/build.py --in code/tests/fixtures/feeds --cache none --out out --backfill --seen 2026-12-06
+          $P code/lake/safe_run.py $P code/lake/qa.py out
+          $P code/lake/safe_run.py $P code/lake/lake_sync.py --cache out --out synced
+          $P code/lake/safe_run.py $P code/lake/parity.py code/tests/fixtures/feeds synced
+          $P code/lake/safe_run.py $P code/lake/lake_sync.py --cache out --out synced-asof --asof 2026-11-01
+          $P code/lake/safe_run.py $P code/lake/parity.py code/tests/fixtures/feeds synced-asof
