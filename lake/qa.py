@@ -36,7 +36,7 @@ def main():
                 count(*) FILTER (WHERE lat IS NOT NULL AND (abs(lat) > 90 OR (lat < -60 AND lon > 0))),
                 count(*) FILTER (WHERE naddr IS NULL), count(*) FROM {q}""").fetchone()
             r.update(nullDate=s[0], future=s[1], before1900=s[2], zeroPoint=s[3], swapped=s[4], noAddr=s[5])
-            if s[0]: r['problems'].append(f'{s[0]} rows without date')
+            if s[0] and e.get('partition') != 'nodate': r['problems'].append(f'{s[0]} rows without date outside the nodate partition')
             # future-dated rows are kept but flagged; as-of readers drop them (PLAN 7)
         # row count vs the partition this file replaces (catalog), a drop over 30% holds it
         if a.catalog:
@@ -46,8 +46,9 @@ def main():
                 pr = sum(x['rows'] for x in prev)
                 if pr and e['rows'] < pr * 0.7: r['problems'].append(f'rows fell from {pr} to {e["rows"]}')
                 if pr and e['rows'] < pr: r['problems'].append('fewer rows than before (versions are never removed)')
-        held = any(not x.startswith(('fewer', 'rows fell')) and 'duplicate' not in x for x in r['problems']) or \
-               any(x.startswith(('fewer', 'rows fell')) for x in r['problems'])
+        # held (not published): person columns, secrets, missing rids, an empty file, dated rows in the wrong place,
+        # or fewer rows than the partition it replaces. Duplicate versions are reported only.
+        held = any('duplicate' not in x for x in r['problems'])
         (report['held'] if held else keep).append(e if not held else e['path'])
         report['files'].append(r)
     man['files'] = keep
