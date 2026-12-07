@@ -11,7 +11,7 @@ on:
       publish:
         description: 'upload to the private lake (no = build, QA and parity only)'
         required: false
-        default: 'yes'
+        default: 'no'
 permissions:
   contents: read
 concurrency:
@@ -39,17 +39,21 @@ jobs:
             || { echo "[pd] could not read the seed branch"; exit 1; }
           echo "[pd] seed files: $(find seed/feeds -type f | wc -l)"
       - name: Build lake files
+        id: build
         run: |
           P=.venv/bin/python
           $P code/lake/safe_run.py $P code/lake/build.py --in seed/feeds --cache none --out out --backfill --seen 2026-12-06 --only "$ONLY"
       - name: Quality checks
+        id: qa
         run: .venv/bin/python code/lake/safe_run.py .venv/bin/python code/lake/qa.py out
       - name: Parity (lake back to feed files, compared with the seed)
+        id: parity
         run: |
           P=.venv/bin/python
           $P code/lake/safe_run.py $P code/lake/lake_sync.py --cache out --out synced --only "$ONLY"
           if [ -z "$ONLY" ]; then $P code/lake/safe_run.py $P code/lake/parity.py seed/feeds synced; else echo "[pd] parity skipped for a partial run"; fi
       - name: Publish to the private lake
+        id: publish
         if: ${{ inputs.publish == 'yes' }}
         run: |
           P=.venv/bin/python
@@ -58,3 +62,8 @@ jobs:
       - name: Sizes
         if: always()
         run: echo "[pd] out $(du -sh out 2>/dev/null | cut -f1), seed $(du -sh seed/feeds 2>/dev/null | cut -f1)"
+      - name: Run report to the private catalog (counts only)
+        if: always()
+        env:
+          OUTCOMES: '{"build":"${{ steps.build.outcome }}","qa":"${{ steps.qa.outcome }}","parity":"${{ steps.parity.outcome }}","publish":"${{ steps.publish.outcome }}"}'
+        run: .venv/bin/python code/lake/safe_run.py .venv/bin/python code/lake/report.py --name "seed-$PUBLISH"
